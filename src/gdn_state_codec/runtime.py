@@ -564,6 +564,22 @@ class GdnStateCodecRuntime:
         for cache_index in cache_indices:
             self._slots.pop(cache_index, None)
 
+    def check_prefill(
+        self, cache_indices: tuple[int, ...], has_initial_state: torch.Tensor
+    ) -> None:
+        """A fresh prefill overwrites its slot, but a continuation reads it."""
+        if self.experiment.mode != "replace" or not self._slots:
+            return
+        flags = has_initial_state.flatten().tolist()
+        if len(cache_indices) != len(flags):
+            raise RuntimeError("GDN State Codec prefill metadata length mismatch")
+        for index, resume in zip(cache_indices, flags, strict=True):
+            if resume and index in self._slots:
+                raise RuntimeError(
+                    f"GDN State Codec {self.prefix} cannot resume prefill from "
+                    f"slot {index}: replace state has no dense writeback"
+                )
+
     @staticmethod
     def decode_fallback_reason(
         *,
@@ -585,7 +601,16 @@ class GdnStateCodecRuntime:
         return None
 
     def fall_back_to_native(self, reason: str) -> None:
-        """Discard compressed shadows before the provider updates dense state."""
+        """Allow native updates only when dense state is authoritative."""
+        # Replace skips the provider update. Even a just-refitted slot with
+        # zero window steps can be ahead of dense state. The host calls this
+        # gate before convolution, so reject before mutating either cache.
+        if self.experiment.mode == "replace" and self._slots:
+            raise RuntimeError(
+                f"GDN State Codec {self.prefix} cannot use native fallback for "
+                f"{reason}: replace has {len(self._slots)} encoded slot(s) "
+                "without dense writeback. Use shadow mode for variable batches."
+            )
         cleared_slots = len(self._slots)
         self._slots.clear()
         self.native_fallbacks += 1
