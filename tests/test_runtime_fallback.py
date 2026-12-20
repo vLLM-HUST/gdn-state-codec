@@ -85,3 +85,24 @@ def test_shadow_discards_slots_and_counts_native_fallbacks(make_runtime):
         assert runtime._slots == {}
     assert runtime.native_fallbacks == 2
     assert runtime.native_fallback_reasons == {"mixed prefill/decode batch": 2}
+
+
+def test_prefill_only_rejects_reads_of_live_replace_slots(make_runtime):
+    runtime = make_runtime("replace")
+    slot = object()
+    runtime._slots[5] = slot
+    flags = SimpleNamespace(
+        flatten=lambda: SimpleNamespace(tolist=lambda: [False, True])
+    )
+    with pytest.raises(RuntimeError, match="resume prefill from slot 5"):
+        runtime.check_prefill((2, 5), flags)
+    with pytest.raises(RuntimeError, match="metadata length"):
+        runtime.check_prefill((5,), flags)
+    runtime.check_prefill((5, 2), flags)
+    assert runtime._slots == {5: slot}
+    runtime.invalidate((5, 2))
+    runtime.check_prefill((2, 5), flags)
+
+    shadow = make_runtime("shadow")
+    shadow._slots[5] = slot
+    shadow.check_prefill((2, 5), flags)

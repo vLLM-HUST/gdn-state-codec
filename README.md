@@ -91,7 +91,10 @@ prefill/decode or multi-request batch raises `RuntimeError` before convolution
 or native fallback. This conservative check covers all slots because the
 runtime cannot prove which requests still own them. Native fallback is safe
 before the first encoded slot or after fresh prefills invalidate all slots.
-There is no automatic dense writeback or request recovery.
+A continuation prefill that needs the dense state of an encoded slot is
+also rejected. A fresh prefill may overwrite that slot, and continuations on
+unrelated slots are unaffected. There is no automatic dense writeback or
+request recovery.
 
 ## Validate the portable reference
 

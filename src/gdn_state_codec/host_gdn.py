@@ -50,6 +50,7 @@ class GdnStateCodecForwardCore:
         num_actual_tokens = attn_metadata.num_actual_tokens
         gdn_state_codec_runtime = getattr(self, "_gdn_state_codec_runtime", None)
         gdn_state_codec_fallback_reason = None
+        codec_prefill_indices = ()
         if gdn_state_codec_runtime is not None:
             gdn_state_codec_fallback_reason = (
                 gdn_state_codec_runtime.decode_fallback_reason(
@@ -62,6 +63,13 @@ class GdnStateCodecForwardCore:
             if gdn_state_codec_fallback_reason is not None:
                 gdn_state_codec_runtime.fall_back_to_native(
                     gdn_state_codec_fallback_reason
+                )
+            if attn_metadata.num_prefills > 0:
+                codec_prefill_indices = tuple(
+                    int(i) for i in attn_metadata.prefill_state_indices.tolist()
+                )
+                gdn_state_codec_runtime.check_prefill(
+                    codec_prefill_indices, attn_metadata.prefill_has_initial_state
                 )
 
         mixed_qkv = mixed_qkv[:num_actual_tokens]
@@ -339,9 +347,7 @@ class GdnStateCodecForwardCore:
                 last_recurrent_state.transpose(-1, -2).contiguous().to(ssm_state.dtype)
             )
             if gdn_state_codec_runtime is not None:
-                gdn_state_codec_runtime.invalidate(
-                    tuple(int(index) for index in prefill_state_indices.tolist())
-                )
+                gdn_state_codec_runtime.invalidate(codec_prefill_indices)
             if split_non_spec:
                 core_attn_out_non_spec = torch.cat(
                     [core_attn_out_decode, core_attn_out_non_spec],
