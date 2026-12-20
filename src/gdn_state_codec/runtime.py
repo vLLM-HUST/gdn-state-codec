@@ -584,10 +584,34 @@ class GdnStateCodecRuntime:
             return "multi-request decode batch"
         return None
 
-    def fall_back_to_native(self, reason: str) -> None:
-        """Discard compressed shadows before the provider updates dense state."""
-        cleared_slots = len(self._slots)
+    def flush_to_native(self, provider_state: torch.Tensor) -> None:
+        """Synchronize replace slots before native code reads dense state."""
+        if self.experiment.mode == "replace":
+            for index, slot in self._slots.items():
+                if not 0 <= index < provider_state.shape[0]:
+                    raise RuntimeError("GDN State Codec cache index is out of range")
+                if not 0 <= slot.steps <= WINDOW_SIZE:
+                    raise RuntimeError("Invalid GDN State Codec window position")
+                if not slot.steps:
+                    continue
+                # reconstruct() returns the boundary in [head, key, value].
+                # Replay only live records, including a full window before refit.
+                dense = self.reconstruct(slot)
+                for i in range(slot.steps):
+                    dense.mul_(slot.record_decay[:, i, None, None])
+                    dense.add_(
+                        slot.record_keys[:, i, :, None].float()
+                        * slot.record_corrections[:, i, None, :].float()
+                    )
+                target = provider_state[index]
+                if target.shape != dense.transpose(-2, -1).shape:
+                    raise RuntimeError("GDN State Codec provider shape changed")
+                target.copy_(dense.transpose(-2, -1))
         self._slots.clear()
+
+    def fall_back_to_native(self, reason: str, provider_state: torch.Tensor) -> None:
+        cleared_slots = len(self._slots)
+        self.flush_to_native(provider_state)
         self.native_fallbacks += 1
         reason_count = self.native_fallback_reasons.get(reason, 0) + 1
         self.native_fallback_reasons[reason] = reason_count

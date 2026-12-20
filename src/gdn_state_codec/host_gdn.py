@@ -61,8 +61,13 @@ class GdnStateCodecForwardCore:
             )
             if gdn_state_codec_fallback_reason is not None:
                 gdn_state_codec_runtime.fall_back_to_native(
-                    gdn_state_codec_fallback_reason
+                    gdn_state_codec_fallback_reason, ssm_state
                 )
+            elif attn_metadata.num_prefills and (
+                gdn_state_codec_runtime.experiment.mode == "replace"
+            ):
+                # A continuation prefill can also read a live decode slot.
+                gdn_state_codec_runtime.flush_to_native(ssm_state)
 
         mixed_qkv = mixed_qkv[:num_actual_tokens]
         b = b[:num_actual_tokens]
