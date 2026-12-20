@@ -106,3 +106,66 @@ def test_prefill_only_rejects_reads_of_live_replace_slots(make_runtime):
     shadow = make_runtime("shadow")
     shadow._slots[5] = slot
     shadow.check_prefill((2, 5), flags)
+
+
+@pytest.mark.parametrize(
+    "prefills, decodes, speculative, reason",
+    [
+        (0, 0, True, "speculative decode"),
+        (0, 2, False, "multi-request decode batch"),
+        (1, 1, False, "mixed prefill/decode batch"),
+        (1, 0, False, "resume prefill from slot 5"),
+    ],
+)
+def test_host_rejects_before_convolution(
+    make_runtime, monkeypatch, prefills, decodes, speculative, reason
+):
+    # A purely speculative batch has no non-speculative index tensor.
+    runtime = make_runtime("replace")
+    slot = object()
+    runtime._slots[5] = slot
+    metadata = SimpleNamespace(
+        num_prefills=prefills,
+        num_decodes=decodes,
+        num_actual_tokens=2,
+        spec_sequence_masks=object() if speculative else None,
+        spec_token_indx=None,
+        non_spec_token_indx=None,
+        spec_state_indices_tensor=None,
+        non_spec_state_indices_tensor=None
+        if speculative
+        else SimpleNamespace(numel=lambda: prefills + decodes),
+        prefill_state_indices=SimpleNamespace(tolist=lambda: [5]),
+        prefill_has_initial_state=SimpleNamespace(
+            flatten=lambda: SimpleNamespace(tolist=lambda: [True])
+        ),
+    )
+    context = SimpleNamespace(attn_metadata={"layer.0": metadata})
+    imports = {
+        "torch": {"Tensor": object},
+        "vllm.distributed": {"get_pcp_group": None},
+        "vllm.forward_context": {"get_forward_context": lambda: context},
+        "vllm.model_executor.layers.fla.ops.l2norm": {"l2norm_fwd": None},
+        "vllm.v1.attention.backend": {"AttentionMetadata": object},
+        "vllm.v1.attention.backends.gdn_attn": {
+            "GDNAttentionMetadata": SimpleNamespace
+        },
+        "vllm.v1.attention.backends.utils": {"PAD_SLOT_ID": -1},
+        "vllm_ascend.device.device_op": {"DeviceOperator": None},
+        "vllm_ascend.ops.triton.fla.chunk": {"chunk_gated_delta_rule": None},
+        "vllm_ascend.ops.triton.fla.utils": {"clear_ssm_states": None},
+        "vllm_ascend.ops.triton.mamba.causal_conv1d": {"extract_last_width": None},
+    }
+    for name, attrs in imports.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attrs))
+    spec = importlib.util.find_spec("gdn_state_codec.host_gdn")
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    layer = SimpleNamespace(
+        prefix="layer.0", kv_cache=(None, None), _gdn_state_codec_runtime=runtime
+    )
+    # No inputs or convolution are provided. Even slicing would fail this test.
+    with pytest.raises(RuntimeError, match=reason):
+        host.GdnStateCodecForwardCore._forward_core(layer, None, None, None, None)
+    assert runtime._slots == {5: slot}
+    assert runtime.native_fallbacks == 0

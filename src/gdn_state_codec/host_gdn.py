@@ -57,7 +57,13 @@ class GdnStateCodecForwardCore:
                     num_prefills=attn_metadata.num_prefills,
                     num_decodes=attn_metadata.num_decodes,
                     speculative=spec_sequence_masks is not None,
-                    cache_index_count=int(non_spec_state_indices_tensor.numel()),
+                    # Speculative batches always fall back and may have no
+                    # non-speculative indices to count.
+                    cache_index_count=(
+                        None
+                        if spec_sequence_masks is not None
+                        else int(non_spec_state_indices_tensor.numel())
+                    ),
                 )
             )
             if gdn_state_codec_fallback_reason is not None:
